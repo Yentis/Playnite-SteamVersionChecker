@@ -1,10 +1,11 @@
 ﻿#nullable enable
 
-using Playnite.SDK.Models;
 using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using Playnite.SDK;
+using Playnite.SDK.Models;
 using static SteamVersionChecker.SteamVersionChecker;
 
 namespace SteamVersionChecker
@@ -16,15 +17,15 @@ namespace SteamVersionChecker
     {
         private readonly Game game;
         private readonly GameData gameData;
-        private readonly SteamVersionChecker steamVersionChecker;
+        private readonly SteamVersionChecker plugin;
 
-        public VersionInput(GameData gameData, Game game, SteamVersionChecker steamVersionChecker)
+        public VersionInput(GameData gameData, Game game, SteamVersionChecker plugin)
         {
             InitializeComponent();
 
             this.game = game;
             this.gameData = gameData;
-            this.steamVersionChecker = steamVersionChecker;
+            this.plugin = plugin;
 
             txtLatestVersion.Text = game.Version ?? "";
             txtPlayedVersion.Text = gameData.PlayedVersion ?? "";
@@ -34,7 +35,18 @@ namespace SteamVersionChecker
 
         private async void BtnFetch_Click(object sender, RoutedEventArgs e)
         {
-            await steamVersionChecker.SetVersionAsync(game, setTag: false);
+            var result = await plugin.SetVersion(game, setTag: false);
+            if (result.Exception != null)
+            {
+                plugin.PlayniteApi.Notifications.Add(new NotificationMessage(
+                    id: plugin.Id + game.Name,
+                    text: $"Failed to update version for {game.Name}: {result.Exception.Message}",
+                    type: NotificationType.Error
+                ));
+
+                return;
+            }
+
             txtLatestVersion.Text = game.Version ?? "";
         }
 
@@ -66,13 +78,13 @@ namespace SteamVersionChecker
                 gameData.PlayedVersion = txtPlayedVersion.Text;
                 gameData.LastUpdatedSeconds = selectedTimeSeconds;
 
-                steamVersionChecker.SaveData();
+                plugin.SaveData();
             }
 
             if (versionChanged)
             {
                 game.Version = txtLatestVersion.Text;
-                steamVersionChecker.PlayniteApi.Database.Games.Update(game);
+                plugin.PlayniteApi.Database.Games.Update(game);
             }
 
             Window.GetWindow(this).Close();
@@ -81,10 +93,10 @@ namespace SteamVersionChecker
         private void BtnClear_Click(object sender, RoutedEventArgs e)
         {
             game.Version = "";
-            steamVersionChecker.userData.Remove(game.Id.ToString());
+            plugin.userData.Remove(game.Id.ToString());
 
-            steamVersionChecker.SaveData();
-            steamVersionChecker.PlayniteApi.Database.Games.Update(game);
+            plugin.SaveData();
+            plugin.PlayniteApi.Database.Games.Update(game);
 
             Window.GetWindow(this).Close();
         }

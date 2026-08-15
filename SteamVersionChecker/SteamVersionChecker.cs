@@ -14,6 +14,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -24,18 +25,19 @@ namespace SteamVersionChecker
     {
         private static readonly ILogger logger = LogManager.GetLogger();
 
-        private readonly HttpClient httpClient = new HttpClient();
-        private readonly SteamClient steamClient = new SteamClient();
+        public readonly HttpClient httpClient = new();
+        private readonly SteamClient steamClient = new();
         private SteamUser? steamUser;
-        private SteamApps? steamApps;
+        public SteamApps? steamApps;
 
-        public Dictionary<string, GameData> userData = new Dictionary<string, GameData>();
+        public Dictionary<string, GameData> userData = new();
+        private readonly List<IVersionChecker> versionCheckers;
 
         private bool started = false;
         private bool isRunning = true;
         private bool isLoggedIn = false;
 
-        private SteamVersionCheckerSettingsViewModel settings { get; set; }
+        private SteamVersionCheckerSettingsViewModel Settings { get; set; }
 
         public override Guid Id { get; } = Guid.Parse("fbc3b6e5-1010-427e-9d4b-2d9cf96ea8cc");
 
@@ -83,11 +85,18 @@ namespace SteamVersionChecker
 
         public SteamVersionChecker(IPlayniteAPI api) : base(api)
         {
-            settings = new SteamVersionCheckerSettingsViewModel(this);
+            versionCheckers = new List<IVersionChecker> {
+                new SteamVersion(this),
+                new GooglePlayVersion(this)
+            };
+
+            Settings = new SteamVersionCheckerSettingsViewModel(this);
             Properties = new GenericPluginProperties
             {
                 HasSettings = false
             };
+
+            httpClient.DefaultRequestHeaders.Add("User-Agent", "Playnite");
 
             var manager = new CallbackManager(steamClient);
             steamUser = steamClient.GetHandler<SteamUser>();
@@ -138,42 +147,53 @@ namespace SteamVersionChecker
             isLoggedIn = false;
         }
 
-        private async Task<Game?> GetRandomGame(List<Game> games, DynamicMessage message)
+        private async Task<Result<Game>> GetRandomGame(List<Game> games, DynamicMessage message)
         {
-            games = new List<Game>(games);
-            if (games.Count <= 0) return null;
+            Game? game = null;
 
-            var random = new Random();
-            var index = random.Next(games.Count);
-
-            var game = games[index];
-            if (game == null) return null;
-            message.SetMessage($"Checking game...\n{game}");
-
-            // TODO: remove when exclusion filtering is possible
-            if (game.Tags != null && game.Tags.Any(tag => tag.Name == "No download" || tag.Name == "GPU Upgrade")) {
-                games.Remove(game);
-                return await GetRandomGame(games, message);
-            }
-
-            var lastUpdatedSeconds = await DoGetLastUpdatedSeconds(game) ?? 0;
-            if (lastUpdatedSeconds <= 0) return game;
-
-            var curTimeSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var timeSeconds = curTimeSeconds - lastUpdatedSeconds;
-            var timeMonths = timeSeconds / 60 / 60 / 24 / 31;
-
-            userData.TryGetValue(game.Id.ToString(), out var gameData);
-            var updateMonths = gameData?.UpdateMonths ?? 0;
-            var actualUpdateMonths = updateMonths == 0 ? 3 : updateMonths;
-
-            if (timeMonths < actualUpdateMonths)
+            try
             {
-                games.Remove(game);
-                return await GetRandomGame(games, message);
-            }
+                games = new List<Game>(games);
+                if (games.Count <= 0) throw new Exception("No games found");
 
-            return game;
+                var random = new Random();
+                var index = random.Next(games.Count);
+
+                game = games[index] ?? throw new Exception($"Game at index {index} not found");
+                message.SetMessage($"Checking game...\n{game}");
+
+                // TODO: remove when exclusion filtering is possible
+                if (game.Tags != null && game.Tags.Any(tag => tag.Name == "No download" || tag.Name == "GPU Upgrade"))
+                {
+                    games.Remove(game);
+                    return await GetRandomGame(games, message);
+                }
+
+                var lastUpdatedSeconds = (await GetLastUpdatedSeconds(game)).GetOrThrow();
+                var curTimeSeconds = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                var timeSeconds = curTimeSeconds - lastUpdatedSeconds;
+                var timeMonths = timeSeconds / 60 / 60 / 24 / 31;
+
+                userData.TryGetValue(game.Id.ToString(), out var gameData);
+                var updateMonths = gameData?.UpdateMonths ?? 0;
+                var actualUpdateMonths = updateMonths == 0 ? 3 : updateMonths;
+
+                if (timeMonths < actualUpdateMonths)
+                {
+                    games.Remove(game);
+                    return await GetRandomGame(games, message);
+                }
+
+                return Result.Ok(game);
+            } catch (Exception e)
+            {
+                if (game != null)
+                {
+                    return Result.Fail<Game>(new Exception($"Error while checking {game.Name}\n{e.Message}"));
+                }
+
+                return Result.Fail<Game>(e);
+            }
         }
 
         private DynamicMessage CreateDynamicMessage()
@@ -198,14 +218,14 @@ namespace SteamVersionChecker
             return dynamicMessage;
         }
 
-        private async Task<Game?> GetOldestGame(List<Game> games)
+        private async Task<KeyValuePair<Game, uint>?> GetOldestGame(List<Game> games)
         {
             if (games.Count <= 0) return null;
             Game? curOldestGame = null;
             uint? curMinUpdatedSeconds = null;
 
             var gameDictionary = games.ToDictionary(game => game.Id.ToString());
-            var lastUpdatedSecondsDictionary = await DoGetManyLastUpdatedSeconds(games);
+            var lastUpdatedSecondsDictionary = await GetManyLastUpdatedSeconds(games);
 
             foreach (var item in lastUpdatedSecondsDictionary)
             {
@@ -222,7 +242,12 @@ namespace SteamVersionChecker
                 }
             }
 
-            return curOldestGame;
+            if (curOldestGame == null)
+            {
+                return null;
+            }
+
+            return new KeyValuePair<Game, uint>(curOldestGame, curMinUpdatedSeconds ?? 0);
         }
 
         public override IEnumerable<MainMenuItem> GetMainMenuItems(GetMainMenuItemsArgs args)
@@ -341,16 +366,16 @@ namespace SteamVersionChecker
             var message = CreateDynamicMessage();
             message.SetMessage(strings.GameSearching);
 
-            var game = await GetRandomGame(games, message);
-            if (game == null)
+            var result = await GetRandomGame(games, message);
+            if (result.Exception != null)
             {
-                message.SetMessage(strings.GameNotFound);
+                message.SetMessage(result.Exception.Message);
+                return;
             }
-            else
-            {
-                PlayniteApi.MainView.SelectGame(game.Id);
-                message.SetMessage($"{strings.GameFound}\n{game.Name}", closeAfter: 1000);
-            }
+
+            var game = result.GetOrThrow();
+            PlayniteApi.MainView.SelectGame(game.Id);
+            message.SetMessage($"{strings.GameFound}\n{game.Name}", closeAfter: 1000);
         }
 
         private async void GetOldestGameAction(List<Game> games)
@@ -365,8 +390,13 @@ namespace SteamVersionChecker
             }
             else
             {
-                PlayniteApi.MainView.SelectGame(game.Id);
-                message.SetMessage($"{strings.GameFound}\n{game.Name}", closeAfter: 1000);
+                var id = game.Value.Key.Id;
+                var name = game.Value.Key.Name;
+                var timeSeconds = game.Value.Value;
+                var dateTime = DateTimeOffset.FromUnixTimeSeconds(timeSeconds);
+
+                PlayniteApi.MainView.SelectGame(id);
+                message.SetMessage($"{strings.GameFound}\n{name}\n{dateTime}", closeAfter: 1000);
             }
         }
 
@@ -409,7 +439,18 @@ namespace SteamVersionChecker
                     {
                         foreach (var game in data.Games)
                         {
-                            _ = SetVersionAsync(game);
+                            SetVersion(game).ContinueWith(task =>
+                            {
+                                var exception = task.Result.Exception;
+                                if (exception == null) return;
+
+                                PlayniteApi.Notifications.Add(new NotificationMessage(
+                                    id: Id + game.Name,
+                                    text: $"Failed to update version for {game.Name}: {exception.Message}",
+                                    type: NotificationType.Error,
+                                    action: () => PlayniteApi.MainView.SelectGame(game.Id)
+                                ));
+                            });
                         }
 
                         PlayniteApi.Dialogs.ShowMessage("Game version(s) updated");
@@ -438,7 +479,7 @@ namespace SteamVersionChecker
                     window.Content = new VersionInput(
                         gameData,
                         game,
-                        steamVersionChecker: this
+                        plugin: this
                     );
 
                     window.ShowDialog();
@@ -455,7 +496,7 @@ namespace SteamVersionChecker
                 {
                     var steamId = GetSteamId(game);
 
-                    DoGetPlaytime(steamId).ContinueWith((task) => {
+                    GetPlaytime(steamId).ContinueWith((task) => {
                         var result = task.Result;
 
                         var averageHours = Decimal.Round(result.average / 60, 2);
@@ -465,6 +506,11 @@ namespace SteamVersionChecker
                     });
                 }
             };
+        }
+
+        private IVersionChecker? GetVersionChecker(Game game)
+        {
+            return versionCheckers.Find(versionChecker => versionChecker.IsMatch(game));
         }
 
         private uint GetSteamId(Game game, bool notify = true)
@@ -506,113 +552,65 @@ namespace SteamVersionChecker
             return steamId;
         }
 
-        public async Task SetVersionAsync(Game game, bool setTag = true)
+        public async Task<Result> SetVersion(Game game, bool setTag = true)
         {
-            var steamId = GetSteamId(game);
-            if (steamId == 0) return;
-
-            var result = await DoVersionRequestAsync(steamId);
-            if (result == null)
+            try
             {
-                PlayniteApi.Notifications.Add(new NotificationMessage(
-                    id: Id + game.Name,
-                    text: $"Failed to update version for {game.Name}, see logs for details",
-                    type: NotificationType.Error
-                ));
-                return;
-            }
+                var versionChecker = GetVersionChecker(game) ?? throw new Exception("No version checker found");
+                var result = (await versionChecker.GetVersion(game)).GetOrThrow();
 
-            var gameId = game.Id.ToString();
-            userData.TryGetValue(gameId, out var gameData);
+                var gameId = game.Id.ToString();
+                userData.TryGetValue(gameId, out var gameData);
 
-            var hasVersion = !String.IsNullOrWhiteSpace(game.Version) && game.Version != "0";
-            var hasPlayedVersion = !String.IsNullOrWhiteSpace(gameData.PlayedVersion) && gameData.PlayedVersion != "0";
+                var hasVersion = !String.IsNullOrWhiteSpace(game.Version) && game.Version != "0";
+                var hasPlayedVersion = !String.IsNullOrWhiteSpace(gameData?.PlayedVersion) && gameData?.PlayedVersion != "0";
 
-            if (hasVersion && hasPlayedVersion && gameData.PlayedVersion != result)
-            {
-                var tag = PlayniteApi.Database.Tags.FirstOrDefault(tag => tag.Name == strings.TagUpdateAvailable);
-                if (tag != null && setTag)
+                if (hasVersion && hasPlayedVersion && gameData?.PlayedVersion != result)
                 {
-                    var tags = game.TagIds ??= new List<Guid>();
-                    tags.AddMissing(tag.Id);
-                    game.TagIds = tags;
+                    var tag = PlayniteApi.Database.Tags.FirstOrDefault(tag => tag.Name == strings.TagUpdateAvailable);
+                    if (tag != null && setTag)
+                    {
+                        var tags = game.TagIds ??= new List<Guid>();
+                        tags.AddMissing(tag.Id);
+                        game.TagIds = tags;
+                    }
                 }
+
+                if (game.Version == result) return Result.Ok();
+                game.Version = result;
+
+                PlayniteApi.Database.Games.Update(game);
+                return Result.Ok();
+            } catch (Exception e)
+            {
+                return Result.Fail(e);
             }
-
-            if (game.Version == result) return;
-            game.Version = result;
-
-            PlayniteApi.Database.Games.Update(game);
         }
 
-        private async Task<string?> DoVersionRequestAsync(uint steamId)
+        private async Task<Result<uint>> GetLastUpdatedSeconds(Game game)
         {
-            if (steamApps == null)
+            try
             {
-                logger.Error(strings.ErrorSteamAppsNotFound);
-                return null;
-            }
+                var gameId = game.Id.ToString();
+                userData.TryGetValue(gameId, out var gameData);
 
-            var productJob = steamApps.PICSGetProductInfo(app: steamId, package: null);
+                var lastUpdatedSeconds = gameData?.LastUpdatedSeconds ?? 0;
+                if (lastUpdatedSeconds > 0) return Result.Ok((uint) lastUpdatedSeconds);
 
-            var resultSet = await productJob;
-            var appInfo = resultSet.Results.FirstOrDefault()?.Apps[steamId];
-            if (appInfo == null)
+                var versionChecker = GetVersionChecker(game) ?? throw new Exception("No checker found");
+                var updatedSeconds = (await versionChecker.GetLastUpdatedSeconds(game)).GetOrThrow();
+
+                return Result.Ok(updatedSeconds);
+            } catch (Exception e)
             {
-                logger.Error($"Product info request failed: {resultSet.Results}");
-                return null;
+                return Result.Fail<uint>(e);
             }
-
-            var depots = appInfo.KeyValues["depots"];
-            if (depots == null)
-            {
-                logger.Error($"{strings.ErrorDepotsNotFound}: {appInfo}");
-                return null;
-            }
-
-            var branches = depots.Children.Find(child => child.Name == "branches");
-            if (branches == null) {
-                logger.Error($"{strings.ErrorBranchesNotFound}: {depots}");
-                return null;
-            }
-
-            var publicBranch = branches.Children.Find(child => child.Name == "public");
-            if (publicBranch == null) {
-                logger.Error($"No public branch found: {branches}");
-                return null;
-            }
-
-            var buildId = publicBranch.Children.Find(child => child.Name == "buildid")?.Value;
-            if (buildId == null) {
-                logger.Error($"No build ID found: {publicBranch}");
-                return null;
-            }
-
-            return buildId;
         }
 
-        private async Task<uint?> DoGetLastUpdatedSeconds(Game game)
-        {
-            var games = new[] { game };
-            var lastUpdatedSecondsDictionary = await DoGetManyLastUpdatedSeconds(games);
-
-            lastUpdatedSecondsDictionary.TryGetValue(game.Id.ToString(), out var lastUpdatedSeconds);
-            if (lastUpdatedSeconds <= 0) return null;
-
-            return lastUpdatedSeconds;
-        }
-
-        private async Task<Dictionary<string, uint>> DoGetManyLastUpdatedSeconds(IEnumerable<Game> games)
+        private async Task<Dictionary<string, uint>> GetManyLastUpdatedSeconds(IEnumerable<Game> games)
         {
             var dictionary = new Dictionary<string, uint>();
-            var requests = new List<SteamApps.PICSRequest>();
-            var steamGameIds = new Dictionary<uint, string>();
-
-            if (steamApps == null)
-            {
-                logger.Error(strings.ErrorSteamAppsNotFound);
-                return dictionary;
-            }
+            var versionCheckerDict = new Dictionary<IVersionChecker, List<Game>>();
 
             foreach (var game in games)
             {
@@ -620,71 +618,60 @@ namespace SteamVersionChecker
                 userData.TryGetValue(gameId, out var gameData);
                 var lastUpdatedSeconds = gameData?.LastUpdatedSeconds ?? 0;
 
-                if (lastUpdatedSeconds > 0) {
+                if (lastUpdatedSeconds > 0)
+                {
                     dictionary[gameId] = (uint)lastUpdatedSeconds;
                     continue;
                 }
 
-                var steamId = GetSteamId(game, notify: false);
-                if (steamId <= 0) continue;
-                steamGameIds[steamId] = gameId;
+                var versionChecker = GetVersionChecker(game);
+                if (versionChecker == null)
+                {
+                    PlayniteApi.Notifications.Add(new NotificationMessage(
+                        id: Id + game.Name,
+                        text: $"No update data for {game.Name}",
+                        type: NotificationType.Error,
+                        action: () => PlayniteApi.MainView.SelectGame(game.Id)
+                    ));
 
-                requests.Add(new SteamApps.PICSRequest(steamId));
+                    continue;
+                }
+
+                versionCheckerDict.TryGetValue(versionChecker, out var gameList);
+                gameList = gameList ?? new List<Game>();
+                gameList.Add(game);
+
+                versionCheckerDict[versionChecker] = gameList;
             }
 
-            var productJobs = steamApps.PICSGetProductInfo(apps: requests, packages: Enumerable.Empty<SteamApps.PICSRequest>());
-
-            var resultSet = await productJobs;
-            if (resultSet.Results == null) return dictionary;
-
-            foreach (var productInfo in resultSet.Results)
+            foreach (var entry in versionCheckerDict)
             {
-                foreach (var appInfo in productInfo.Apps)
+                var result = await entry.Key.GetManyLastUpdatedSeconds(entry.Value);
+                var updatedSecondsDict = result.GetOrNull();
+
+                if (updatedSecondsDict == null)
                 {
-                    var depots = appInfo.Value.KeyValues["depots"];
-                    if (depots == null)
-                    {
-                        logger.Error($"{strings.ErrorDepotsNotFound}: {appInfo.Value}");
-                        continue;
-                    }
+                    PlayniteApi.Notifications.Add(new NotificationMessage(
+                        id: Id + entry.Key.GetType().Name,
+                        text: $"Failed to get updated seconds for {entry.Key.GetType().Name}: {result.Exception?.Message}",
+                        type: NotificationType.Error
+                    ));
 
-                    var branches = depots.Children.Find(child => child.Name == "branches");
-                    if (branches == null)
-                    {
-                        logger.Error($"{strings.ErrorBranchesNotFound}: {depots}");
-                        continue;
-                    }
+                    continue;
+                }
 
-                    var timeUpdatedString = branches.Children
-                        .Where(branch => branch.Children.Any(child => child.Name == "timeupdated"))
-                        .Select(branch => branch.Children.Find(child => child.Name == "timeupdated").Value)
-                        .OrderByDescending(timeUpdated => timeUpdated)
-                        .FirstOrDefault();
-
-                    var success = UInt32.TryParse(timeUpdatedString, out var timeUpdated);
-                    if (!success)
-                    {
-                        logger.Error($"No timeupdated found: {branches}");
-                        continue;
-                    }
-
-                    steamGameIds.TryGetValue(appInfo.Key, out var gameId);
-                    if (gameId == null)
-                    {
-                        logger.Error($"Steam game with no entry found: {appInfo.Key}");
-                        continue;
-                    }
-
-                    dictionary[gameId] = timeUpdated;
+                foreach (var updatedSecondsEntry in updatedSecondsDict)
+                {
+                    dictionary[updatedSecondsEntry.Key] = updatedSecondsEntry.Value;
                 }
             }
 
             return dictionary;
         }
 
-        private async Task<PlaytimeResult> DoGetPlaytime(uint steamId)
+        private async Task<PlaytimeResult> GetPlaytime(uint steamId)
         {
-            List<long> playtimes = new List<long>();
+            List<long> playtimes = new();
             bool hasReviews = true;
             long totalPlaytime = 0;
             int totalCount = 0;
@@ -693,7 +680,7 @@ namespace SteamVersionChecker
 
             while (hasReviews)
             {
-                var response = await DoGetReviewsPage(steamId, cursor);
+                var response = await GetReviewsPage(steamId, cursor);
                 if (response == null) break;
                 page++;
 
@@ -721,7 +708,7 @@ namespace SteamVersionChecker
             return new PlaytimeResult(average: average, median: median);
         }
 
-        private async Task<ReviewsResponse?> DoGetReviewsPage(uint steamId, string? cursor = null)
+        private async Task<ReviewsResponse?> GetReviewsPage(uint steamId, string? cursor = null)
         {
             string url = $"https://store.steampowered.com/appreviews/{steamId}?json=1&filter=recent&num_per_page=100&language=all&purchase_type=all&filter_offtopic_activity=0";
             if (cursor != null)
@@ -851,7 +838,7 @@ namespace SteamVersionChecker
 
         public override ISettings GetSettings(bool firstRunSettings)
         {
-            return settings;
+            return Settings;
         }
 
         public override UserControl GetSettingsView(bool firstRunSettings)
