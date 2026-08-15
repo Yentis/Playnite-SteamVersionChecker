@@ -14,10 +14,10 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
-using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using SteamVersionChecker.VersionCheckers;
 
 namespace SteamVersionChecker
 {
@@ -31,6 +31,7 @@ namespace SteamVersionChecker
         public SteamApps? steamApps;
 
         public Dictionary<string, GameData> userData = new();
+        private readonly SteamVersion steamVersion;
         private readonly List<IVersionChecker> versionCheckers;
 
         private bool started = false;
@@ -85,9 +86,12 @@ namespace SteamVersionChecker
 
         public SteamVersionChecker(IPlayniteAPI api) : base(api)
         {
+            steamVersion = new SteamVersion(this);
+
             versionCheckers = new List<IVersionChecker> {
-                new SteamVersion(this),
-                new GooglePlayVersion(this)
+                steamVersion,
+                new GooglePlayVersion(this),
+                new NintendoVersion(httpClient, PlayniteApi),
             };
 
             Settings = new SteamVersionCheckerSettingsViewModel(this);
@@ -326,14 +330,17 @@ namespace SteamVersionChecker
                         var tags = game.TagIds ??= new List<Guid>();
                         var newTags = new List<Guid>(tags);
 
+                        var hasName = !string.IsNullOrEmpty(game.Name);
                         var hasPlatforms = game.Platforms != null && game.Platforms.Count > 0;
+                        var hasHLTBIfBacklog = (game.CompletionStatus?.Name != "Backlog" && game.CompletionStatus?.Name != "Beaten") || (game.Tags != null && game.Tags.Any(tag => tag.Name.Contains("[HLTB]")));
+                        var releaseDate = game.ReleaseDate.GetValueOrDefault();
+                        var hasReleaseDate = releaseDate.Year > 0 && releaseDate.Month != null && releaseDate.Day != null;
+                        var hasCompletionStatus = game.CompletionStatus != null && !string.IsNullOrEmpty(game.CompletionStatus.Name);
                         var hasMedia = !string.IsNullOrEmpty(game.Icon) && !string.IsNullOrEmpty(game.CoverImage) && !string.IsNullOrEmpty(game.BackgroundImage);
                         var hasLinks = game.Links != null && game.Links.Count > 0;
                         var hasDescription = !string.IsNullOrEmpty(game.Description);
-                        var releaseDate = game.ReleaseDate.GetValueOrDefault();
-                        var hasReleaseDate = releaseDate.Year > 0 && releaseDate.Month != null && releaseDate.Day != null;
 
-                        if (hasPlatforms && hasMedia && hasLinks && hasDescription && hasReleaseDate)
+                        if (hasName && hasPlatforms && hasHLTBIfBacklog && hasReleaseDate && hasCompletionStatus && hasMedia && hasLinks && hasDescription)
                         {
                             newTags.Remove(tag.Id);
                         }
@@ -515,41 +522,22 @@ namespace SteamVersionChecker
 
         private uint GetSteamId(Game game, bool notify = true)
         {
-            var steamLink = game.Links?.FirstOrDefault(link => link.Name.ToLower() == "steam");
-            if (steamLink == null)
+            try
             {
-                if (notify) PlayniteApi.Notifications.Add(new NotificationMessage(
-                    id: Id + game.Name,
-                    text: $"No Steam URL found for {game.Name}, please set it in the Links tab",
-                    type: NotificationType.Error
-                ));
+                return SteamVersion.GetSteamId(game).GetOrThrow();
+            } catch (Exception e)
+            {
+                if (notify)
+                {
+                    PlayniteApi.Notifications.Add(new NotificationMessage(
+                        id: Id + game.Name,
+                        text: $"{e.Message} for {game.Name}",
+                        type: NotificationType.Error
+                    ));
+                }
+
                 return 0;
             }
-
-            var linkSplit = steamLink.Url.Split(new[] { "/app/" }, StringSplitOptions.None);
-            var steamIdString = linkSplit?.ElementAtOrDefault(1)?.Split('/').FirstOrDefault();
-            if (steamIdString == null)
-            {
-                if (notify) PlayniteApi.Notifications.Add(new NotificationMessage(
-                    id: Id + game.Name,
-                    text: $"Could not find Steam ID for {game.Name} in URL: {steamLink.Url}",
-                    type: NotificationType.Error
-                ));
-                return 0;
-            }
-
-            var success = UInt32.TryParse(steamIdString, out var steamId);
-            if (!success)
-            {
-                if (notify) PlayniteApi.Notifications.Add(new NotificationMessage(
-                    id: Id + game.Name,
-                    text: $"Steam ID was not a number for {game.Name} in URL: {steamLink.Url}",
-                    type: NotificationType.Error
-                ));
-                return 0;
-            }
-
-            return steamId;
         }
 
         public async Task<Result> SetVersion(Game game, bool setTag = true)
