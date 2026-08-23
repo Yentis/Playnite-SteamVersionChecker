@@ -1,4 +1,8 @@
-﻿using System;
+﻿using AngleSharp;
+using AngleSharp.Dom;
+using Playnite.SDK;
+using Playnite.SDK.Models;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -6,10 +10,6 @@ using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows;
-using AngleSharp;
-using AngleSharp.Dom;
-using Playnite.SDK;
-using Playnite.SDK.Models;
 
 namespace SteamVersionChecker.VersionCheckers
 {
@@ -20,7 +20,7 @@ namespace SteamVersionChecker.VersionCheckers
         private static readonly string N3Ds = "nintendo 3ds";
         private static readonly string NWiiU = "nintendo wii u";
         private static readonly string[] Platforms = { NSwitch, NSwitch2, N3Ds, NWiiU };
-        
+
         private readonly HttpClient httpClient;
         private readonly IPlayniteAPI playniteApi;
 
@@ -60,7 +60,8 @@ namespace SteamVersionChecker.VersionCheckers
                     });
 
                 return Result.Ok(matches);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<IEnumerable<string>>(e);
             }
@@ -69,7 +70,7 @@ namespace SteamVersionChecker.VersionCheckers
         private MessageBoxResult ShowDialog(Game game, string title = "", string version = "", string releaseDate = "")
         {
             if (title.ToLower().Contains(game.Name.ToLower())) return MessageBoxResult.Yes;
-            
+
             var message = $"No match for {game.Name} found\n";
             var messageBoxButton = MessageBoxButton.OKCancel;
 
@@ -85,7 +86,7 @@ namespace SteamVersionChecker.VersionCheckers
             }
 
             message += "\nPress Cancel to abort";
-                    
+
             return playniteApi.Dialogs.ShowMessage(message, "", messageBoxButton);
         }
 
@@ -100,30 +101,31 @@ namespace SteamVersionChecker.VersionCheckers
                     case MessageBoxResult.No or MessageBoxResult.OK when !game.ReleaseDate.HasValue:
                         throw new Exception($"Failed to get release date for {game.Name}");
                     case MessageBoxResult.No or MessageBoxResult.OK:
-                    {
-                        var releaseDateSeconds = (uint) new DateTimeOffset(game.ReleaseDate.Value.Date, TimeSpan.Zero).ToUnixTimeSeconds();
-                        return Result.Ok(new KeyValuePair<string, uint>("1", releaseDateSeconds));
-                    }
-                    default:
-                    {
-                        if (version == "" || releaseDate == "")
                         {
-                            throw new Exception($"No version found for {game.Name}");
+                            var releaseDateSeconds = (uint)new DateTimeOffset(game.ReleaseDate.Value.Date, TimeSpan.Zero).ToUnixTimeSeconds();
+                            return Result.Ok(new KeyValuePair<string, uint>("1", releaseDateSeconds));
                         }
-                        
-                        version = version.Replace(".", "");
-                
-                        var timeSeconds = (uint) DateTimeOffset.ParseExact(
-                            releaseDate,
-                            "MMMM d, yyyy",
-                            CultureInfo.InvariantCulture,
-                            DateTimeStyles.AssumeUniversal
-                        ).ToUnixTimeSeconds();
-                        
-                        return Result.Ok(new KeyValuePair<string, uint>(version, timeSeconds));
-                    }
+                    default:
+                        {
+                            if (version == "" || releaseDate == "")
+                            {
+                                throw new Exception($"No version found for {game.Name}");
+                            }
+
+                            version = version.Replace(".", "");
+
+                            var timeSeconds = (uint)DateTimeOffset.ParseExact(
+                                releaseDate,
+                                "MMMM d, yyyy",
+                                CultureInfo.InvariantCulture,
+                                DateTimeStyles.AssumeUniversal
+                            ).ToUnixTimeSeconds();
+
+                            return Result.Ok(new KeyValuePair<string, uint>(version, timeSeconds));
+                        }
                 }
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<KeyValuePair<string, uint>>(e);
             }
@@ -134,7 +136,7 @@ namespace SteamVersionChecker.VersionCheckers
             var updateMatch = Regex.Match(content, @"Ver\. (.*) \(Released (.*)\)");
             string version;
             string releaseDate;
-            
+
             if (updateMatch.Success)
             {
                 version = updateMatch.Groups[1].Value;
@@ -146,7 +148,7 @@ namespace SteamVersionChecker.VersionCheckers
                 version = versionElement.GetAttribute("name").Replace("v", "");
                 releaseDate = versionElement.TextContent.Replace("Released ", "");
             }
-            
+
             return new KeyValuePair<string, string>(version, releaseDate);
         }
 
@@ -162,7 +164,7 @@ namespace SteamVersionChecker.VersionCheckers
                     {
                         throw new Exception($"Failed to get updates for {game.Name}: {response.StatusCode} - {response.ReasonPhrase}");
                     }
-                
+
                     var content = await response.Content.ReadAsStringAsync();
                     var context = BrowsingContext.New(Configuration.Default);
                     var document = await context.OpenAsync(request => request.Content(content));
@@ -171,7 +173,7 @@ namespace SteamVersionChecker.VersionCheckers
                     var data = GetDataFromContent(content, document);
                     var version = data.Key;
                     var releaseDate = data.Value;
-                
+
                     var dialogResult = ShowDialog(game, title, version, releaseDate);
                     return HandleDialogResult(game, dialogResult, version, releaseDate).GetOrThrow();
                 });
@@ -187,10 +189,11 @@ namespace SteamVersionChecker.VersionCheckers
                 {
                     return Result.Ok(curMax);
                 }
-                
+
                 var result = ShowDialog(game);
                 return HandleDialogResult(game, result);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<KeyValuePair<string, uint>>(e);
             }
@@ -202,7 +205,8 @@ namespace SteamVersionChecker.VersionCheckers
             {
                 var gameData = (await GetGameData(game)).GetOrThrow();
                 return Result.Ok(gameData.Value);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<uint>(e);
             }
@@ -223,7 +227,8 @@ namespace SteamVersionChecker.VersionCheckers
 
                 return Result.Ok(dictionary);
             }
-            catch (Exception e) {
+            catch (Exception e)
+            {
                 return Result.Fail<Dictionary<string, uint>>(e);
             }
         }
@@ -234,7 +239,8 @@ namespace SteamVersionChecker.VersionCheckers
             {
                 var gameData = (await GetGameData(game)).GetOrThrow();
                 return Result.Ok(gameData.Key);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<string>(e);
             }
@@ -242,9 +248,9 @@ namespace SteamVersionChecker.VersionCheckers
 
         public bool IsMatch(Game game)
         {
-            return game.Platforms.Any(x =>
+            return game.Platforms.Any(platform =>
             {
-                var name = x.Name.ToLower().Trim();
+                var name = platform.Name.ToLower().Trim();
                 return Platforms.Contains(name);
             });
         }

@@ -7,6 +7,7 @@ using Playnite.SDK.Models;
 using Playnite.SDK.Plugins;
 using SteamKit2;
 using SteamVersionChecker.Properties;
+using SteamVersionChecker.VersionCheckers;
 using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
@@ -17,7 +18,6 @@ using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using SteamVersionChecker.VersionCheckers;
 
 namespace SteamVersionChecker
 {
@@ -92,6 +92,7 @@ namespace SteamVersionChecker
                 steamVersion,
                 new GooglePlayVersion(this),
                 new NintendoVersion(httpClient, PlayniteApi),
+                new PlaystationVersion(httpClient),
             };
 
             Settings = new SteamVersionCheckerSettingsViewModel(this);
@@ -114,7 +115,8 @@ namespace SteamVersionChecker
 
             steamClient.Connect();
 
-            Task.Run(() => {
+            Task.Run(() =>
+            {
                 while (isRunning)
                 {
                     manager.RunWaitCallbacks(TimeSpan.FromSeconds(1));
@@ -144,7 +146,7 @@ namespace SteamVersionChecker
 
             isLoggedIn = true;
         }
-        
+
         private void OnLoggedOff(SteamUser.LoggedOffCallback callback)
         {
             logger.Info($"Logged off of Steam: {callback.Result}");
@@ -189,7 +191,8 @@ namespace SteamVersionChecker
                 }
 
                 return Result.Ok(game);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 if (game != null)
                 {
@@ -503,7 +506,8 @@ namespace SteamVersionChecker
                 {
                     var steamId = GetSteamId(game);
 
-                    GetPlaytime(steamId).ContinueWith((task) => {
+                    GetPlaytime(steamId).ContinueWith((task) =>
+                    {
                         var result = task.Result;
 
                         var averageHours = Decimal.Round(result.average / 60, 2);
@@ -525,7 +529,8 @@ namespace SteamVersionChecker
             try
             {
                 return SteamVersion.GetSteamId(game).GetOrThrow();
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 if (notify)
                 {
@@ -569,7 +574,8 @@ namespace SteamVersionChecker
 
                 PlayniteApi.Database.Games.Update(game);
                 return Result.Ok();
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail(e);
             }
@@ -583,13 +589,14 @@ namespace SteamVersionChecker
                 userData.TryGetValue(gameId, out var gameData);
 
                 var lastUpdatedSeconds = gameData?.LastUpdatedSeconds ?? 0;
-                if (lastUpdatedSeconds > 0) return Result.Ok((uint) lastUpdatedSeconds);
+                if (lastUpdatedSeconds > 0) return Result.Ok((uint)lastUpdatedSeconds);
 
                 var versionChecker = GetVersionChecker(game) ?? throw new Exception("No checker found");
                 var updatedSeconds = (await versionChecker.GetLastUpdatedSeconds(game)).GetOrThrow();
 
                 return Result.Ok(updatedSeconds);
-            } catch (Exception e)
+            }
+            catch (Exception e)
             {
                 return Result.Fail<uint>(e);
             }
@@ -676,7 +683,8 @@ namespace SteamVersionChecker
                 hasReviews = reviews.Count() > 0;
                 cursor = response.cursor;
 
-                foreach (var review in reviews) {
+                foreach (var review in reviews)
+                {
                     var playtime = review.author?.playtime_forever ?? 0;
                     totalPlaytime += playtime;
                     playtimes.Add(playtime);
