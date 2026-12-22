@@ -26,7 +26,7 @@ namespace SteamVersionChecker
         private static readonly ILogger logger = LogManager.GetLogger();
 
         public readonly HttpClient httpClient = new();
-        private readonly SteamClient steamClient = new();
+        private readonly SteamClient steamClient = new(SteamConfiguration.Create(builder => builder.WithProtocolTypes(ProtocolTypes.WebSocket)));
         private SteamUser? steamUser;
         public SteamApps? steamApps;
 
@@ -126,11 +126,18 @@ namespace SteamVersionChecker
 
         private void OnConnected(SteamClient.ConnectedCallback callback)
         {
+            logger.Info("Connected to Steam");
             steamUser?.LogOnAnonymous();
         }
 
         private void OnDisconnected(SteamClient.DisconnectedCallback callback)
         {
+            PlayniteApi.Notifications.Add(new NotificationMessage(
+                id: "SteamVersionChecker",
+                text: "SteamVersionChecker - Unable to connect to Steam",
+                type: NotificationType.Error
+            ));
+
             isRunning = false;
         }
 
@@ -138,12 +145,18 @@ namespace SteamVersionChecker
         {
             if (callback.Result != EResult.OK)
             {
-                logger.Error($"Unable to logon to Steam: {callback.Result} / {callback.ExtendedResult}");
+                PlayniteApi.Notifications.Add(new NotificationMessage(
+                    id: "SteamVersionChecker",
+                    text: $"SteamVersionChecker - Unable to logon to Steam: {callback.Result} / {callback.ExtendedResult}",
+                    type: NotificationType.Error
+                ));
+
                 isRunning = false;
 
                 return;
             }
 
+            logger.Info("Logged on to Steam");
             isLoggedIn = true;
         }
 

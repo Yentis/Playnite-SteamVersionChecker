@@ -1,13 +1,12 @@
-﻿using System;
+﻿using Playnite.SDK.Models;
+using SteamKit2;
+using SteamVersionChecker.Properties;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO.Packaging;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Xml;
-using Playnite.SDK.Models;
-using SteamKit2;
-using SteamVersionChecker.Properties;
 
 namespace SteamVersionChecker.VersionCheckers
 {
@@ -32,7 +31,7 @@ namespace SteamVersionChecker.VersionCheckers
                     ?? throw new Exception($"Could not find Steam ID in URL: {steamLink.Url}");
 
                 var success = uint.TryParse(steamIdString, out var steamId);
-                
+
                 return success
                     ? Result.Ok(steamId)
                     : throw new Exception($"Invalid Steam ID: {steamId}");
@@ -89,7 +88,8 @@ namespace SteamVersionChecker.VersionCheckers
                             var success = uint.TryParse(timeUpdatedString, out timeUpdated);
                             if (!success) throw new Exception($"No timeupdated found: {depots}");
 
-                        } catch (Exception)
+                        }
+                        catch (Exception)
                         {
                             timeUpdated = (await GetLastUpdatedSecondsSteamDb(appInfo.Key)).GetOrThrow();
                         }
@@ -120,7 +120,7 @@ namespace SteamVersionChecker.VersionCheckers
                 xmlDocument.LoadXml(content);
 
                 var date = xmlDocument.GetElementsByTagName("pubDate").Item(0)?.InnerText;
-                var timeSeconds = (uint) DateTimeOffset.ParseExact(
+                var timeSeconds = (uint)DateTimeOffset.ParseExact(
                     date,
                     "ddd, dd MMM yyyy HH:mm:ss zzz",
                     CultureInfo.InvariantCulture,
@@ -148,7 +148,7 @@ namespace SteamVersionChecker.VersionCheckers
                 var lastUpdatedSecondsDictionary = (await GetManyLastUpdatedSeconds(games)).GetOrThrow();
 
                 lastUpdatedSecondsDictionary.TryGetValue(game.Id.ToString(), out var lastUpdatedSeconds);
-                
+
                 return lastUpdatedSeconds <= 0
                     ? throw new NullReferenceException("No last updated seconds found")
                     : Result.Ok(lastUpdatedSeconds);
@@ -164,11 +164,11 @@ namespace SteamVersionChecker.VersionCheckers
             var steamIdResult = GetSteamId(game);
             if (steamIdResult.Exception != null) return Result.Fail<string>(steamIdResult.Exception);
             var steamId = steamIdResult.GetOrThrow();
-            
+
             try
             {
                 var steamApps = plugin.steamApps ?? throw new Exception(strings.ErrorSteamAppsNotFound);
-                var productJob = steamApps.PICSGetProductInfo(app: steamId, package: null);
+                var productJob = steamApps.PICSGetProductInfo(app: new SteamApps.PICSRequest(steamId), package: null);
 
                 var resultSet = await productJob;
                 var appInfo = resultSet.Results.FirstOrDefault()?.Apps[steamId] ?? throw new Exception($"Product info request failed: {resultSet.Results}");
@@ -186,7 +186,7 @@ namespace SteamVersionChecker.VersionCheckers
                 return await GetVersionSteamDb(steamId);
             }
         }
-        
+
         private async Task<Result<string>> GetVersionSteamDb(uint gameId)
         {
             try
@@ -201,7 +201,7 @@ namespace SteamVersionChecker.VersionCheckers
                 xmlDocument.LoadXml(content);
 
                 var version = xmlDocument.GetElementsByTagName("guid").Item(0)?.InnerText.Replace("build#", "");
-                
+
                 return version == null
                     ? throw new NullReferenceException("No version found")
                     : Result.Ok(version);
